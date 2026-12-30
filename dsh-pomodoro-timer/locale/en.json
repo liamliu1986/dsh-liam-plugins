@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Pomodoro timer",
+    "description": "Shows a Pomodoro timer card with a numeric dial in the Session panel beside the conversation: focus and break phases, daily count, chime, and optional browser notifications. Durations and the long-break interval are configurable from the card's settings."
+  }
+}
