@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Task progress",
+    "description": "Shows the current session goal and task checklist as a collapsible card in the Session panel beside the conversation: the goal objective, phase, rounds and blocked reason, plus each task's pending, in-progress or completed status, completion count and progress bar. Collapsed, it keeps the goal phase, objective summary, completion count, percentage and a mini progress bar. Data comes from the session itself and adds no model requests. The section hides when the session has neither a goal nor tasks."
+  }
+}
