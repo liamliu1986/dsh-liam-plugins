@@ -8,7 +8,10 @@ A collection of DeepSeek Harness plugins, one self-contained bundle per top-leve
 
 | 插件名 | 适配 DSH 版本 | 插件版本 | 安装链接 |
 | --- | --- | --- | --- |
-| [番茄时钟（dsh-pomodoro-timer）](./dsh-pomodoro-timer) | `^0.3.0-rc.2 \|\| ^0.4.0-rc.2` | `1.2.3` | [点击前往安装页](https://github.com/liamliu1986/dsh-liam-plugins/tree/main/dsh-pomodoro-timer) |
+| [番茄时钟（dsh-pomodoro-timer）](./dsh-pomodoro-timer) | `^0.3.0-rc.2 \|\| ^0.4.0-rc.2` | `1.3.0` | [点击前往安装页](https://github.com/liamliu1986/dsh-liam-plugins/tree/main/dsh-pomodoro-timer) |
+| [广播电台（dsh-radio）](./dsh-radio) | `^0.3.0-rc.2 \|\| ^0.4.0-rc.2` | `1.0.0` | [点击前往安装页](https://github.com/liamliu1986/dsh-liam-plugins/tree/main/dsh-radio) |
+| [任务进度（dsh-task-progress）](./dsh-task-progress) | `^0.3.0-rc.2 \|\| ^0.4.0-rc.2` | `1.1.0` | [点击前往安装页](https://github.com/liamliu1986/dsh-liam-plugins/tree/main/dsh-task-progress) |
+| [Session 面板对齐（dsh-session-panel-align）](./dsh-session-panel-align) | `^0.3.0-rc.2 \|\| ^0.4.0-rc.2` | `1.0.0` | [点击前往安装页](https://github.com/liamliu1986/dsh-liam-plugins/tree/main/dsh-session-panel-align) |
 
 > 维护约定：新增或升级插件时，同步更新上表中的「适配 DSH 版本」与「插件版本」，使其与各插件子目录下 `package.json` 的 `engines.dsh` 和 `version` 保持一致。各插件的功能详情与完整安装步骤见对应插件的 `README.md`。
 
@@ -31,9 +34,11 @@ A collection of DeepSeek Harness plugins, one self-contained bundle per top-leve
 
 ## 运行测试 / Running tests
 
-各插件目录内有独立的测试脚本（详见各插件 README）。例如番茄钟（零 npm 依赖，Node.js ≥ 18）：
+各插件目录内有独立的测试脚本（详见各插件 README，均为零 npm 依赖，Node.js ≥ 18）。例如：
 
 ```sh
-cd dsh-pomodoro-timer
-npm test
+cd dsh-pomodoro-timer && npm test
+cd dsh-radio && npm test
+cd dsh-task-progress && npm test
+cd dsh-session-panel-align && npm test
 ```
