@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Radio",
+    "description": "Adds a Hermes-style internet radio bar below the conversation composer with a braille waveform, preset stations, play/pause, and next station. Click the station name to open the picker, pin favourites, adjust volume, see track metadata, and search public HTTPS stations from Radio Browser. Audio streams connect directly to broadcasters and start only when you press Play."
+  }
+}

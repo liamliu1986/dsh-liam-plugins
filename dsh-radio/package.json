@@ -1,0 +1,42 @@
+{
+  "name": "@local/radio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A Hermes-style internet radio bar under the conversation composer with preset stations, Radio Browser search, pins, and live metadata.",
+  "scripts": {
+    "test": "node --check client.js && node --check index.js && node test/radio.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/liamliu1986/dsh-liam-plugins.git",
+    "directory": "dsh-radio"
+  },
+  "homepage": "https://github.com/liamliu1986/dsh-liam-plugins/tree/main/dsh-radio",
+  "bugs": "https://github.com/liamliu1986/dsh-liam-plugins/issues",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.2 || ^0.4.0-rc.2"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}
