@@ -66,7 +66,7 @@ function makeReact() {
   function componentState(component) {
     let state = componentStates.get(component);
     if (!state) {
-      state = { values: [], cursor: 0, effectsDone: false };
+      state = { values: [], cursor: 0, effectCursor: 0, effects: [] };
       componentStates.set(component, state);
     }
     return state;
@@ -75,6 +75,7 @@ function makeReact() {
   function renderPass() {
     const state = componentState(topComponent);
     state.cursor = 0;
+    state.effectCursor = 0;
     rendering = true;
     currentComponent = topComponent;
     try {
@@ -128,8 +129,9 @@ function makeReact() {
     },
     useEffect(fn) {
       const state = componentState(currentComponent);
-      if (!state.effectsDone) {
-        state.effectsDone = true;
+      const index = state.effectCursor++;
+      if (!state.effects[index]) {
+        state.effects[index] = true;
         fn();
       }
     },
@@ -243,10 +245,12 @@ async function freshInstance(options = {}) {
     assert.equal(name, 'react', 'factory only requires react');
     return react.React;
   });
-  assert.deepEqual(api.inject, ['slots', 'locale'], 'inject declares slots and locale');
+  assert.deepEqual(api.inject, ['slots', 'locale', 'sessions', 'remote', 'remote:session'], 'inject declares slots, locale and projection refresh services');
 
   const rows = [];
   const cleanups = [];
+  const remoteCalls = [];
+  const appliedProjections = [];
   const ctx = {
     effect(fn) {
       const cleanup = fn();
@@ -262,6 +266,36 @@ async function freshInstance(options = {}) {
       },
     },
   };
+  if (options.remoteArchive !== undefined) {
+    ctx.remote = {
+      session: {
+        projections(request) {
+          remoteCalls.push(request);
+          return Promise.resolve({
+            ok: true,
+            value: {
+              kind: 'sequenced',
+              asOfSeq: 42,
+              values: { taskProgressArchive: options.remoteArchive },
+            },
+          });
+        },
+      },
+    };
+    ctx.sessions = {
+      binding(sessionId) {
+        return {
+          session: {
+            projections: {
+              apply(key, value, seq) {
+                appliedProjections.push({ sessionId, key, value, seq });
+              },
+            },
+          },
+        };
+      },
+    };
+  }
 
   api.apply(ctx);
   assert.equal(rows.length, 1, 'one plugin row registered');
@@ -270,13 +304,17 @@ async function freshInstance(options = {}) {
   assert.equal(rows[0].opts.order, 15, 'placed after Pomodoro and before transcript change requests');
   assert.equal(typeof rows[0].opts.label, 'function', 'label is a locale-following thunk');
 
-  const projections = {
+  const projections = options.loading ? {} : {
     todos: options.todos === undefined ? null : options.todos,
     goal: options.goal === undefined ? null : options.goal,
   };
+  if (!options.loading && options.archiveMissing !== true) {
+    projections.taskProgressArchive = options.archive === undefined ? null : options.archive;
+  }
   const projectionKeys = [];
   const props = {
     presentation: 'docked',
+    sessionId: 'session-test',
     dismissOverlay() {},
     useProjection(key) {
       projectionKeys.push(key);
@@ -290,7 +328,7 @@ async function freshInstance(options = {}) {
   } catch (error) {
     throw error;
   }
-  return { api, react, tree, rows, locale, projectionKeys, cleanups };
+  return { api, react, tree, rows, locale, projectionKeys, cleanups, remoteCalls, appliedProjections };
 }
 
 /* ---------- fixtures ---------- */
@@ -321,9 +359,17 @@ function goalProjection(goal, roundsStarted = 0) {
   const en = inst.locale.dictionaries.get('task-progress')?.en;
   assert.ok(zh && en, 'both zh and en dictionaries registered');
   assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), 'zh and en dictionaries share the same keys');
-  assert.deepEqual(inst.projectionKeys, ['goal', 'todos'], 'reads only goal and todos projections');
-  assert.equal(inst.tree.length, 0, 'renders nothing when both projections are empty');
+  assert.deepEqual(inst.projectionKeys, ['goal', 'todos', 'taskProgressArchive'], 'reads goal, todos and the archive fallback');
+  const emptyCard = findBy(inst.tree, (node) => node.node === 'div' && hasClass(node, 'tp-card-empty'));
+  assert.equal(emptyCard.length, 1, 'renders an explicit empty card when the session has no data');
+  assert.ok(textOf(emptyCard[0]).includes('此会话暂无任务目标或任务清单'), 'empty card explains the state');
+  assert.equal(findBy(inst.tree, (node) => node.node === 'button' && hasClass(node, 'tp-toggle')).length, 0, 'empty card has no collapse toggle');
+  assert.equal(findBy(inst.tree, (node) => node.props.role === 'progressbar').length, 0, 'empty card has no progressbar');
   assert.ok(styleTags.length > 0, 'injects the plugin stylesheet');
+
+  const loading = await freshInstance({ loading: true });
+  assert.deepEqual(loading.projectionKeys, ['goal', 'todos', 'taskProgressArchive'], 'loads all three projections before deciding');
+  assert.equal(loading.tree.length, 0, 'renders nothing while every projection is still loading');
   console.log('PASS S0 contract, dictionaries and empty state');
 }
 
@@ -462,10 +508,12 @@ function goalProjection(goal, roundsStarted = 0) {
   console.log('PASS S6 malformed todo rows ignored');
 }
 
-/* ---------- S7: non-array todos projection is treated as absent ---------- */
+/* ---------- S7: non-array todos projection falls back to the empty state ---------- */
 {
   const inst = await freshInstance({ todos: { broken: true } });
-  assert.equal(inst.tree.length, 0, 'malformed non-array projection renders nothing');
+  const emptyCard = findBy(inst.tree, (node) => node.node === 'div' && hasClass(node, 'tp-card-empty'));
+  assert.equal(emptyCard.length, 1, 'malformed non-array projection renders the empty state');
+  assert.ok(textOf(emptyCard[0]).includes('此会话暂无任务目标或任务清单'));
   console.log('PASS S7 malformed todos projection');
 }
 
@@ -587,6 +635,89 @@ function goalProjection(goal, roundsStarted = 0) {
   assert.equal(savedToggle[0].props['aria-expanded'], false);
   assert.equal(findBy(reopened.tree, (node) => node.node === 'li' && node.props['data-status']).length, 0, 'saved collapsed state hides the rows');
   console.log('PASS S12 saved collapsed preference survives remount');
+}
+
+/* ---------- S13: cleared current list falls back to the last recorded list ---------- */
+{
+  const inst = await freshInstance({
+    todos: null,
+    archive: [
+      todo('完成实现', 'completed'),
+      todo('补充测试', 'in_progress'),
+      todo('验证界面', 'pending'),
+    ],
+  });
+  const text = textOf(inst.tree);
+  assert.ok(text.includes('上次任务清单'), 'archived fallback is labelled as the last list');
+  assert.ok(text.includes('1 / 3 已完成'), 'archived list keeps the completion count');
+  assert.ok(text.includes('33%'), 'archived list keeps the completion percentage');
+  assert.ok(text.includes('当前轮次暂无任务清单，显示本会话最近一次记录'), 'archive explains why the last list is shown');
+  const rows = findBy(inst.tree, (node) => node.node === 'li' && node.props['data-status']);
+  assert.equal(rows.length, 3, 'archived list renders every recorded task');
+  assert.deepEqual(rows.map((row) => row.props['data-status']), ['completed', 'in_progress', 'pending']);
+  console.log('PASS S13 archived task list fallback');
+}
+
+/* ---------- S14: current todo list wins over the archive ---------- */
+{
+  const inst = await freshInstance({
+    todos: [todo('当前任务', 'in_progress')],
+    archive: [todo('旧任务', 'completed')],
+  });
+  const text = textOf(inst.tree);
+  assert.ok(text.includes('当前任务'), 'current list is displayed');
+  assert.ok(!text.includes('旧任务'), 'archive is ignored while current data exists');
+  assert.ok(!text.includes('上次任务清单'), 'normal current list keeps its normal title');
+  assert.ok(!text.includes('当前轮次暂无任务清单'), 'normal current list does not show the archive hint');
+  console.log('PASS S14 current list takes precedence over archive');
+}
+
+/* ---------- S15: an explicitly cleared current list does not revive the archive ---------- */
+{
+  const inst = await freshInstance({
+    todos: [],
+    archive: [todo('旧任务', 'completed')],
+  });
+  const text = textOf(inst.tree);
+  assert.ok(!text.includes('旧任务'), 'empty current list does not fall back to archive');
+  const emptyCard = findBy(inst.tree, (node) => node.node === 'div' && hasClass(node, 'tp-card-empty'));
+  assert.equal(emptyCard.length, 1, 'explicitly cleared list shows the empty state');
+  console.log('PASS S15 cleared current list stays empty');
+}
+
+/* ---------- S16: collapsed goal summary marks an archived fallback list ---------- */
+{
+  const inst = await freshInstance({
+    goal: goalProjection({ objective: '交付历史任务摘要', phase: 'complete' }, 2),
+    todos: null,
+    archive: [todo('历史任务', 'completed')],
+  });
+  const toggle = findBy(inst.tree, (node) => node.node === 'button' && hasClass(node, 'tp-toggle'))[0];
+  click(toggle);
+  const collapsedTree = inst.react.renderTop();
+  const collapsedRoot = findBy(collapsedTree, (node) => node.node === 'div' && hasClass(node, 'tp-card') && hasClass(node, 'tp-card-collapsed'))[0];
+  const collapsedText = textOf(collapsedRoot);
+  assert.ok(collapsedText.includes('上次 · 1/1 · 100%'), 'collapsed archived summary marks the list as historical');
+  assert.ok(collapsedText.includes('交付历史任务摘要'), 'goal objective stays visible in the collapsed summary');
+  console.log('PASS S16 collapsed archived summary marker');
+}
+
+/* ---------- S17: a history baseline missing the archive key triggers a one-shot projection refresh ---------- */
+{
+  const inst = await freshInstance({
+    todos: null,
+    archiveMissing: true,
+    remoteArchive: [todo('远端归档任务', 'in_progress')],
+  });
+  assert.equal(inst.remoteCalls.length, 1, 'one projection request is sent for the missing archive key');
+  assert.equal(inst.remoteCalls[0].sessionId, 'session-test');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(inst.appliedProjections.length, 1, 'the returned archive is seeded into the client projection store');
+  assert.equal(inst.appliedProjections[0].sessionId, 'session-test');
+  assert.equal(inst.appliedProjections[0].key, 'taskProgressArchive');
+  assert.equal(inst.appliedProjections[0].seq, 42);
+  assert.deepEqual(inst.appliedProjections[0].value, [todo('远端归档任务', 'in_progress')]);
+  console.log('PASS S17 missing archive key projection refresh');
 }
 
 console.log('\nAll task-progress tests passed.');

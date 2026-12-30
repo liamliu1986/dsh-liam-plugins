@@ -38,6 +38,9 @@ window.__ModuleLoader__.load({
       'goal.rounds': '已执行 {started} / {max} 轮',
       'goal.blocked': '阻塞原因',
       'tasks.title': '任务清单',
+      'tasks.archivedTitle': '上次任务清单',
+      'tasks.archivedTag': '上次',
+      'tasks.archiveHint': '当前轮次暂无任务清单，显示本会话最近一次记录',
       'tasks.empty': '暂无任务清单',
       'tasks.progress': '{completed} / {total} 已完成',
       'tasks.progressShort': '{completed}/{total} · {percent}%',
@@ -48,7 +51,8 @@ window.__ModuleLoader__.load({
       'todo.completed': '已完成',
       'item.aria': '{status}：{content}',
       'card.collapse.aria': '折叠任务进度卡片',
-      'card.expand.aria': '展开任务进度卡片'
+      'card.expand.aria': '展开任务进度卡片',
+      'empty.hint': '此会话暂无任务目标或任务清单'
     };
 
     var enDict = {
@@ -62,6 +66,9 @@ window.__ModuleLoader__.load({
       'goal.rounds': '{started} of {max} rounds',
       'goal.blocked': 'Blocked because',
       'tasks.title': 'Task list',
+      'tasks.archivedTitle': 'Last task list',
+      'tasks.archivedTag': 'Last',
+      'tasks.archiveHint': "No current task list; showing this session's most recent record",
       'tasks.empty': 'No task list yet',
       'tasks.progress': '{completed} of {total} done',
       'tasks.progressShort': '{completed}/{total} · {percent}%',
@@ -72,7 +79,8 @@ window.__ModuleLoader__.load({
       'todo.completed': 'Completed',
       'item.aria': '{status}: {content}',
       'card.collapse.aria': 'Collapse task progress card',
-      'card.expand.aria': 'Expand task progress card'
+      'card.expand.aria': 'Expand task progress card',
+      'empty.hint': 'No goal or task list in this session'
     };
 
     /* ---------------- translation ---------------- */
@@ -132,6 +140,52 @@ window.__ModuleLoader__.load({
           localStorage.setItem(COLLAPSED_KEY, collapsed ? '1' : '0');
         }
       } catch (e) { /* storage unavailable */ }
+    }
+
+    /* ---------------- archive fallback fetch ---------------- */
+
+    // A projection key added while DSH is already running may be absent from
+    // the cached history baseline of an old Session. Fetch it once from the
+    // Host and seed the Session's projection store so the client can show the
+    // archived list without restarting the app.
+    var archiveRequestState = {};
+
+    function requestArchive(sessionId) {
+      if (!sessionId || archiveRequestState[sessionId]) return;
+      if (!C || !C.remote || !C.remote.session || typeof C.remote.session.projections !== 'function') return;
+      if (!C.sessions || typeof C.sessions.binding !== 'function') return;
+      archiveRequestState[sessionId] = 1;
+      var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      C.remote.session.projections(
+        { sessionId: sessionId },
+        controller ? controller.signal : undefined
+      ).then(function (result) {
+        if (!result || result.ok !== true || !result.value) {
+          delete archiveRequestState[sessionId];
+          return;
+        }
+        var value = result.value;
+        if (value.kind !== 'sequenced') {
+          if (value.kind === 'migration-required') archiveRequestState[sessionId] = 2;
+          else delete archiveRequestState[sessionId];
+          return;
+        }
+        var values = value.values || {};
+        if (!hasOwn(values, 'taskProgressArchive')) {
+          archiveRequestState[sessionId] = 2;
+          return;
+        }
+        var binding = C.sessions.binding(sessionId);
+        var store = binding && binding.session && binding.session.projections;
+        if (!store || typeof store.apply !== 'function') {
+          delete archiveRequestState[sessionId];
+          return;
+        }
+        store.apply('taskProgressArchive', values.taskProgressArchive, value.asOfSeq);
+        archiveRequestState[sessionId] = 2;
+      }).catch(function () {
+        delete archiveRequestState[sessionId];
+      });
     }
 
     /* ---------------- locale subscription ---------------- */
@@ -273,15 +327,39 @@ window.__ModuleLoader__.load({
 
       var rawGoal = props.useProjection('goal');
       var rawTodos = props.useProjection('todos');
-      var goal = normalizeGoal(rawGoal);
-      var todos = normalizeTodos(rawTodos);
+      var rawArchive = props.useProjection('taskProgressArchive');
 
-      // An empty session leaves the panel section collapsed and titleless.
-      if (!goal && todos.length === 0) return null;
+      React.useEffect(function () {
+        if (rawArchive === undefined) requestArchive(props.sessionId);
+      }, [rawArchive, props.sessionId]);
+
+      // Wait for at least one projection value so switching sessions does not
+      // flash an empty card before history arrives.
+      if (rawGoal === undefined && rawTodos === undefined && rawArchive === undefined) return null;
+
+      var goal = normalizeGoal(rawGoal);
+      var currentTodos = normalizeTodos(rawTodos);
+      var archiveTodos = normalizeTodos(rawArchive);
+      var archived = (rawTodos === null || rawTodos === undefined) && archiveTodos.length > 0;
+      var todos = archived ? archiveTodos : currentTodos;
+      var presentation = props.presentation === 'overlay' ? 'overlay' : 'docked';
+
+      // Keep the section present in every session, including sessions that
+      // never created a goal or a task list.
+      if (!goal && todos.length === 0) {
+        return h('div', {
+          className: 'tp-card tp-card-empty' + (presentation === 'overlay' ? ' tp-card-overlay' : ''),
+          'data-plugin': 'task-progress',
+          'data-presentation': presentation,
+          'data-empty': 'true'
+        },
+        h('span', { className: 'tp-empty-icon', 'aria-hidden': 'true' }),
+        h('span', { className: 'tp-empty-copy' }, tr('empty.hint')));
+      }
 
       var counts = countStatuses(todos);
       var percent = completionPercent(counts);
-      var presentation = props.presentation === 'overlay' ? 'overlay' : 'docked';
+      var tasksTitleKey = archived ? 'tasks.archivedTitle' : 'tasks.title';
       // A full checklist is success-green only when no unfinished goal says
       // otherwise; a blocked or paused goal keeps the bar in brand color.
       var checklistComplete = counts.total > 0 && counts.completed === counts.total;
@@ -300,16 +378,17 @@ window.__ModuleLoader__.load({
             h('span', { className: 'tp-collapsed-head' },
               h('span', { className: 'tp-collapsed-goal' },
                 h('span', { className: 'tp-kicker' }, tr('goal.short')),
-                h('span', { className: 'tp-phase tp-phase-' + goal.phase }, tr('phase.' + goal.phase))),
+              h('span', { className: 'tp-phase tp-phase-' + goal.phase }, tr('phase.' + goal.phase))),
               todos.length > 0
                 ? h('span', { className: 'tp-collapsed-count' },
-                  tr('tasks.progressShort', { completed: counts.completed, total: counts.total, percent: percent }))
+                  (archived ? tr('tasks.archivedTag') + ' · ' : '')
+                  + tr('tasks.progressShort', { completed: counts.completed, total: counts.total, percent: percent }))
                 : h('span', { className: 'tp-collapsed-count' }, tr('tasks.empty'))),
             h('span', { className: 'tp-collapsed-objective', title: goal.objective }, goal.objective));
         } else {
           summary.push(
             h('span', { className: 'tp-collapsed-head' },
-              h('span', { className: 'tp-kicker' }, tr('tasks.title')),
+              h('span', { className: 'tp-kicker' }, tr(tasksTitleKey)),
               h('span', { className: 'tp-collapsed-count' },
                 tr('tasks.progressShort', { completed: counts.completed, total: counts.total, percent: percent }))));
         }
@@ -374,7 +453,7 @@ window.__ModuleLoader__.load({
 
       var listNode = todos.length > 0 ? h('ul', {
         className: 'tp-list',
-        'aria-label': tr('tasks.title')
+        'aria-label': tr(tasksTitleKey)
       }, todos.map(function (todo, index) {
         var statusLabel = tr('todo.' + todo.status);
         return h('li', {
@@ -410,12 +489,13 @@ window.__ModuleLoader__.load({
       goal && todos.length > 0 ? h('div', { className: 'tp-divider', 'aria-hidden': 'true' }) : null,
       h('div', { className: 'tp-tasks' },
         h('div', { className: 'tp-task-head' + (goal ? '' : ' tp-first-head') },
-          h('span', { className: 'tp-kicker' }, tr('tasks.title')),
+          h('span', { className: 'tp-kicker' }, tr(tasksTitleKey)),
           todos.length > 0
             ? h('span', { className: 'tp-count' },
               tr('tasks.progress', { completed: counts.completed, total: counts.total }))
             : null),
         progressNode,
+        archived ? h('p', { className: 'tp-archive-hint' }, tr('tasks.archiveHint')) : null,
         listNode,
         emptyNode));
     }
@@ -425,6 +505,10 @@ window.__ModuleLoader__.load({
     var CSS = [
       '.tp-card { position: relative; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; margin: 0 2px 4px; padding: 10px 10px 8px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font-size: 12px; line-height: 1.45; min-width: 0; }',
       '.tp-card-overlay { gap: 8px; padding: 8px 9px 7px; }',
+      '.tp-card-empty { flex-direction: row; align-items: center; gap: 8px; padding: 9px 10px; }',
+      '.tp-card-empty.tp-card-overlay { padding: 8px 9px; }',
+      '.tp-empty-icon { flex: none; width: 12px; height: 12px; border: 1.5px dashed var(--dsw-alias-border-l2); border-radius: 50%; }',
+      '.tp-empty-copy { min-width: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }',
       '.tp-goal { display: flex; flex-direction: column; gap: 5px; min-width: 0; }',
       '.tp-goal-head, .tp-task-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }',
       '.tp-goal-head, .tp-first-head { padding-right: 30px; }',
@@ -444,6 +528,7 @@ window.__ModuleLoader__.load({
       '.tp-divider { height: 1px; background: var(--dsw-alias-border-l1); }',
       '.tp-tasks { display: flex; flex-direction: column; gap: 7px; min-width: 0; }',
       '.tp-count { flex: none; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; }',
+      '.tp-archive-hint { margin: 0; padding: 0 2px; color: var(--dsw-alias-label-secondary); opacity: 0.78; font-size: 11px; line-height: 16px; }',
       '.tp-progress-row { display: flex; align-items: center; gap: 8px; min-width: 0; }',
       '.tp-bar { position: relative; flex: 1 1 auto; height: 6px; border-radius: 999px; background: var(--dsw-alias-bg-layer-2); overflow: hidden; }',
       '.tp-bar-fill { display: block; height: 100%; border-radius: inherit; background: var(--dsw-alias-brand-primary); transition: width 0.2s ease; }',
@@ -517,6 +602,6 @@ window.__ModuleLoader__.load({
       });
     }
 
-    return { inject: ['slots', 'locale'], apply: apply };
+    return { inject: ['slots', 'locale', 'sessions', 'remote', 'remote:session'], apply: apply };
   }
 });

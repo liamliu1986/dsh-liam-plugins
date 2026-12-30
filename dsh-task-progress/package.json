@@ -1,11 +1,11 @@
 {
   "name": "@local/task-progress",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
-  "description": "Shows the current session's goal and task checklist with live completion status in the Session panel.",
+  "description": "Shows the current session's goal and task checklist with live completion status, archived task-list fallback, and a clear empty state in the Session panel.",
   "scripts": {
-    "test": "node --check client.js && node --check index.js && node test/task-progress.test.mjs"
+    "test": "node --check client.js && node --check index.js && node test/task-progress.test.mjs && node test/host-projection.test.mjs"
   },
   "repository": {
     "type": "git",
