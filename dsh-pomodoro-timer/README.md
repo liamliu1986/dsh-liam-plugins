@@ -35,7 +35,7 @@ DeepSeek Harness (DSH) 客户端番茄时钟插件：在对话右侧的 Session 
 ### 前置条件
 
 - DSH 版本满足 `^0.3.0-rc.2 || ^0.4.0-rc.2`（桌面版或 Web 版均可）。
-- 本插件位于私有合集仓库的子目录中，本机需已安装 Git，并已登录有权限访问 [dsh-liam-plugins](https://github.com/liamliu1986/dsh-liam-plugins) 的 GitHub 账号（例如通过 `gh auth login`）。
+- 本插件位于公开合集仓库 [dsh-liam-plugins](https://github.com/liamliu1986/dsh-liam-plugins) 的子目录中，本机需已安装 Git（可直接公开克隆）。
 
 ### 方式一：从克隆的子目录安装（推荐）
 

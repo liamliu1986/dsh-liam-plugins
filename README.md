@@ -22,7 +22,7 @@ A collection of DeepSeek Harness plugins, one self-contained bundle per top-leve
 
 本合集每个插件都是独立的本地 bundle 目录，通过 DSH 插件管理器按子目录安装：
 
-1. 克隆本仓库（私有仓库需已登录有权限的 GitHub 账号）：
+1. 克隆本仓库：
    ```sh
    git clone https://github.com/liamliu1986/dsh-liam-plugins.git
    ```
