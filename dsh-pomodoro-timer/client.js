@@ -25,6 +25,7 @@ window.__ModuleLoader__.load({
     var CSS_ID = 'client';
     var SLOT = 'conversation.session.panel.section';
     var ROW_ID = 'pomodoro-timer';
+    var COLLAPSED_KEY = PACKAGE_NAME + ':collapsed';
     var FOCUS_PRESETS = [60, 40, 30, 15];
 
     /* ---------------- dictionaries ---------------- */
@@ -41,6 +42,10 @@ window.__ModuleLoader__.load({
       'btn.skip': '跳过当前阶段',
       'btn.reset': '重置当前阶段',
       'btn.settings': '设置',
+      'btn.collapse': '折叠卡片',
+      'btn.expand': '展开卡片',
+      'status.running': '计时中',
+      'status.paused': '已暂停',
       'today': '今日',
       'settings.focus': '专注',
       'settings.short': '短休息',
@@ -73,6 +78,10 @@ window.__ModuleLoader__.load({
       'btn.skip': 'Skip current phase',
       'btn.reset': 'Reset current phase',
       'btn.settings': 'Settings',
+      'btn.collapse': 'Collapse card',
+      'btn.expand': 'Expand card',
+      'status.running': 'Running',
+      'status.paused': 'Paused',
       'today': 'Today',
       'settings.focus': 'Focus',
       'settings.short': 'Short break',
@@ -109,6 +118,24 @@ window.__ModuleLoader__.load({
         }
       }
       return str;
+    }
+
+    /* ---------------- collapsed preference ---------------- */
+
+    function readCollapsed() {
+      try {
+        return typeof localStorage !== 'undefined' && localStorage.getItem(COLLAPSED_KEY) === '1';
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function writeCollapsed(collapsed) {
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(COLLAPSED_KEY, collapsed ? '1' : '0');
+        }
+      } catch (e) { /* storage unavailable */ }
     }
 
     /* ---------------- settings & state ---------------- */
@@ -593,6 +620,24 @@ window.__ModuleLoader__.load({
           props.unit ? h('span', { className: 'pt-field-unit' }, props.unit) : null));
     }
 
+    function CollapseChevron(props) {
+      return h('svg', {
+        viewBox: '0 0 16 16',
+        width: 14,
+        height: 14,
+        'aria-hidden': 'true',
+        focusable: 'false'
+      },
+      h('path', {
+        d: props.collapsed ? 'M4.2 6.2 L8 10 L11.8 6.2' : 'M4.2 9.8 L8 6 L11.8 9.8',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.6,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round'
+      }));
+    }
+
     function PomodoroWidget(props) {
       var tickState = React.useState(0);
       var setTick = tickState[1];
@@ -606,6 +651,16 @@ window.__ModuleLoader__.load({
       var openState = React.useState(false);
       var settingsOpen = openState[0];
       var setSettingsOpen = openState[1];
+
+      var collapsePair = React.useState(readCollapsed);
+      var collapsed = collapsePair[0];
+      var setCollapsed = collapsePair[1];
+
+      function toggleCollapsed() {
+        var next = !collapsed;
+        writeCollapsed(next);
+        setCollapsed(next);
+      }
 
       var total = durationMs(state.phase);
       var remaining = state.running ? Math.max(0, state.endsAt - Date.now()) : state.remainingMs;
@@ -624,10 +679,41 @@ window.__ModuleLoader__.load({
 
       var notifyDenied = typeof Notification !== 'undefined' && Notification.permission === 'denied';
 
+      if (collapsed) {
+        return h('div', {
+          className: 'pt-card pt-card-collapsed' + (props && props.presentation === 'overlay' ? ' pt-card-overlay' : ''),
+          'data-presentation': (props && props.presentation) || undefined,
+          'data-collapsed': 'true'
+        },
+        h('button', {
+          type: 'button',
+          className: 'pt-toggle',
+          'aria-expanded': false,
+          'aria-label': tr('btn.expand'),
+          title: tr('btn.expand'),
+          onClick: toggleCollapsed
+        }, h(CollapseChevron, { collapsed: true })),
+        h('span', { className: 'pt-collapsed-main' },
+          h('span', { className: 'pt-collapsed-phase' },
+            h('span', { className: 'pt-collapsed-dot', 'aria-hidden': 'true', style: { background: color } }),
+            tr('phase.' + state.phase),
+            h('span', { className: 'pt-collapsed-state' }, tr(state.running ? 'status.running' : 'status.paused'))),
+          h('span', { className: 'pt-collapsed-time' }, mmss(shownSec))));
+      }
+
       return h('div', {
         className: 'pt-card' + (props && props.presentation === 'overlay' ? ' pt-card-overlay' : ''),
-        'data-presentation': (props && props.presentation) || undefined
+        'data-presentation': (props && props.presentation) || undefined,
+        'data-collapsed': 'false'
       },
+        h('button', {
+          type: 'button',
+          className: 'pt-toggle',
+          'aria-expanded': true,
+          'aria-label': tr('btn.collapse'),
+          title: tr('btn.collapse'),
+          onClick: toggleCollapsed
+        }, h(CollapseChevron, { collapsed: false })),
         h('div', { className: 'pt-dialwrap' },
           h(Dial, {
             frac: frac,
@@ -683,7 +769,7 @@ window.__ModuleLoader__.load({
     /* ---------------- styles ---------------- */
 
     var CSS = [
-      '.pt-card { box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; margin: 0 2px 4px; padding: 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font-size: 12px; min-width: 0; }',
+      '.pt-card { position: relative; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; margin: 0 2px 4px; padding: 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font-size: 12px; min-width: 0; }',
       '.pt-card-overlay { gap: 6px; padding: 8px; margin: 0 0 4px; }',
       '.pt-dialwrap { display: flex; justify-content: center; align-items: center; }',
       '.pt-dial { display: block; width: 142px; height: 142px; max-width: 100%; overflow: visible; }',
@@ -725,7 +811,19 @@ window.__ModuleLoader__.load({
       '.pt-switch-track { position: relative; width: 23px; height: 13px; border-radius: 7px; background: var(--dsw-alias-border-l2); transition: background 0.15s ease; flex: none; }',
       '.pt-switch-track-on { background: var(--dsw-alias-brand-primary); }',
       '.pt-switch-knob { position: absolute; top: 2px; left: 2px; width: 9px; height: 9px; border-radius: 50%; background: #FFFFFF; transition: transform 0.15s ease; }',
-      '.pt-switch-track-on .pt-switch-knob { transform: translateX(10px); }'
+      '.pt-switch-track-on .pt-switch-knob { transform: translateX(10px); }',
+      '.pt-toggle { position: absolute; top: 4px; right: 4px; z-index: 1; display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; }',
+      '.pt-toggle:hover { background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); }',
+      '.pt-toggle:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }',
+      '.pt-card-collapsed { width: calc(100% - 4px); flex-direction: row; align-items: center; gap: 8px; padding: 8px 10px; }',
+      '.pt-card-overlay.pt-card-collapsed { width: 100%; margin: 0 0 4px; padding: 7px 9px; }',
+      '.pt-card-collapsed .pt-toggle { position: static; order: 2; flex: none; width: 28px; height: 28px; margin-left: -4px; }',
+      '.pt-collapsed-main { order: 1; display: flex; flex: 1 1 auto; align-items: center; gap: 8px; min-width: 0; }',
+      '.pt-collapsed-phase { display: inline-flex; flex: none; align-items: center; gap: 5px; color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }',
+      '.pt-collapsed-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }',
+      '.pt-collapsed-state { color: var(--dsw-alias-label-secondary); font-size: 10px; font-weight: 500; opacity: 0.82; }',
+      '.pt-collapsed-state::before { content: "·"; margin-right: 4px; }',
+      '.pt-collapsed-time { flex: 1 1 auto; min-width: 0; color: var(--dsw-alias-label-primary); font-size: 22px; font-weight: 700; letter-spacing: -0.2px; line-height: 28px; text-align: end; font-variant-numeric: tabular-nums; }'
     ].join('\n');
 
     /* ---------------- activation ---------------- */

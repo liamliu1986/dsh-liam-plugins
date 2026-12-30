@@ -156,19 +156,27 @@ const ctrlBtns = (tree) => {
 const inputsOf = (tree) => findBy(tree, (n) => n.node === 'input');
 const click = (n) => { assert.equal(typeof n.props.onClick, 'function', 'node has onClick'); n.props.onClick({}); };
 const change = (n, v) => n.props.onChange({ target: { value: String(v) } });
+const hasClass = (n, name) => String(n.props.className || '').split(/\s+/).includes(name);
 const spanText = (tree, className) => {
   const spans = findBy(tree, (n) => n.props.className === className);
   return spans.length ? spans.map((s) => (s.kids || []).join('')).join('') : null;
 };
+const textOf = (root) => {
+  if (root === null || root === undefined || root === false) return '';
+  if (Array.isArray(root)) return root.map(textOf).join('');
+  if (typeof root === 'string' || typeof root === 'number') return String(root);
+  if (typeof root !== 'object') return '';
+  return textOf(root.kids);
+};
 
 /* ---------- fresh instance per scenario ---------- */
 let instanceSeq = 0;
-async function freshInstance(localeIdArg) {
+async function freshInstance(localeIdArg, keepStorage = false) {
   const locId = localeIdArg || 'zh-CN';
   instanceSeq++;
   fakeNow = BASE;
   intervals.clear();
-  lsStore.clear();
+  if (!keepStorage) lsStore.clear();
   const tmp = path.join(os.tmpdir(), `pomodoro-instance-${process.pid}-${instanceSeq}.mjs`);
   copyFileSync(CLIENT, tmp);
   try {
@@ -500,6 +508,62 @@ async function freshInstance(localeIdArg) {
   const units = findBy(tree2, (n) => n.props.className === 'pt-field-unit').map((n) => (n.kids || []).join(''));
   assert.deepEqual(units, ['min', 'min', 'focuses'], 'settings units English (min / focuses)');
   console.log('PASS S11 fixed Chinese + English units');
+}
+
+/* ---------- S12: card collapse keeps compact running summary and persists ---------- */
+{
+  const inst = await freshInstance();
+  const expandedToggle = () => findBy(inst.react.renderTop(), (n) => n.node === 'button' && n.props.className === 'pt-toggle');
+  let toggle = expandedToggle();
+  assert.equal(toggle.length, 1, 'expanded card exposes one collapse toggle');
+  assert.equal(toggle[0].props['aria-label'], '折叠卡片');
+  const expandedRoot = findBy(inst.tree, (n) => n.node === 'div' && hasClass(n, 'pt-card'));
+  assert.equal(expandedRoot.length, 1, 'expanded card uses the stable card root');
+  const rootToggle = findBy(expandedRoot[0], (n) => n.node === 'button' && hasClass(n, 'pt-toggle'));
+  assert.equal(expandedRoot[0].kids[0], rootToggle[0], 'expanded toggle is the first child of the card root');
+  click(toggle[0]);
+
+  let tree = inst.react.renderTop();
+  let collapsedRoots = findBy(tree, (n) => n.node === 'div' && hasClass(n, 'pt-card') && hasClass(n, 'pt-card-collapsed'));
+  assert.equal(collapsedRoots.length, 1, 'collapsed state keeps the stable card root');
+  let collapsedToggle = findBy(collapsedRoots[0], (n) => n.node === 'button' && hasClass(n, 'pt-toggle'));
+  assert.equal(collapsedToggle.length, 1, 'collapsed card keeps one toggle button');
+  assert.equal(collapsedToggle[0].props['aria-expanded'], false);
+  assert.equal(collapsedToggle[0].props['aria-label'], '展开卡片', 'expand action is announced');
+  assert.equal(collapsedRoots[0].kids[0], collapsedToggle[0], 'toggle keeps the first-child position so keyboard focus stays on it');
+  assert.ok(textOf(collapsedRoots[0]).includes('专注'), 'collapsed summary keeps the phase');
+  assert.ok(textOf(collapsedRoots[0]).includes('已暂停'), 'collapsed summary distinguishes the paused state');
+  assert.ok(textOf(collapsedRoots[0]).includes('30:00'), 'collapsed summary keeps the remaining time');
+  assert.equal(findBy(tree, (n) => n.props.className === 'pt-dial').length, 0, 'collapsed state hides the dial');
+  assert.equal(findBy(tree, (n) => n.props.className === 'pt-controls').length, 0, 'collapsed state hides the controls');
+  assert.equal(lsStore.get('@local/pomodoro-timer:collapsed'), '1', 'collapsed preference is persisted');
+
+  const reopened = await freshInstance('zh-CN', true);
+  let reopenedTree = reopened.react.renderTop();
+  let reopenedCollapsedRoot = findBy(reopenedTree, (n) => n.node === 'div' && hasClass(n, 'pt-card') && hasClass(n, 'pt-card-collapsed'));
+  assert.equal(reopenedCollapsedRoot.length, 1, 'remount starts collapsed from the saved preference');
+  let reopenedToggle = findBy(reopenedCollapsedRoot[0], (n) => n.node === 'button' && hasClass(n, 'pt-toggle'));
+  click(reopenedToggle[0]);
+  reopenedTree = reopened.react.renderTop();
+  assert.equal(findBy(reopenedTree, (n) => n.props.className === 'pt-dial').length, 1, 'expanding restores the dial');
+  assert.equal(lsStore.get('@local/pomodoro-timer:collapsed'), '0', 'expanded preference is persisted');
+
+  // The timer keeps running while collapsed and the compact summary keeps updating.
+  click(ctrlBtns(reopenedTree)[0]);
+  advance(60000);
+  reopenedTree = reopened.react.renderTop();
+  click(findBy(reopenedTree, (n) => n.node === 'button' && n.props.className === 'pt-toggle')[0]);
+  reopenedTree = reopened.react.renderTop();
+  reopenedCollapsedRoot = findBy(reopenedTree, (n) => n.node === 'div' && hasClass(n, 'pt-card') && hasClass(n, 'pt-card-collapsed'));
+  assert.ok(textOf(reopenedCollapsedRoot[0]).includes('计时中'), 'collapsed summary distinguishes the running state');
+  assert.ok(textOf(reopenedCollapsedRoot[0]).includes('29:00'), 'collapsed summary shows the remaining time');
+  advance(60000);
+  reopenedTree = reopened.react.renderTop();
+  reopenedCollapsedRoot = findBy(reopenedTree, (n) => n.node === 'div' && hasClass(n, 'pt-card') && hasClass(n, 'pt-card-collapsed'));
+  assert.ok(textOf(reopenedCollapsedRoot[0]).includes('计时中'), 'collapsed summary keeps the running state');
+  assert.ok(textOf(reopenedCollapsedRoot[0]).includes('28:00'), 'collapsed summary keeps ticking while running');
+  assert.equal(intervals.size, 1, 'timer keeps running while collapsed');
+  console.log('PASS S12 collapse compact running summary and persistence');
 }
 
 console.log('ALL ENGINE TESTS PASSED');
