@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Session panel alignment",
+    "description": "Stretches the docked Session panel beside the conversation so its bottom edge lines up with the bottom edge of the composer input box, giving the sidebar a clean aligned edge. Overlay and embedded presentations keep the host defaults. Injects a stylesheet only: it reads or sends no data and adds no model or network requests. Disabling it restores the default appearance."
+  }
+}

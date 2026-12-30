@@ -1,0 +1,45 @@
+{
+  "name": "@local/session-panel-align",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Stretches the docked Session panel so its bottom edge aligns with the bottom edge of the composer input box.",
+  "scripts": {
+    "test": "node --check client.js && node --check index.js && node test/panel-align.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/liamliu1986/dsh-liam-plugins.git",
+    "directory": "dsh-session-panel-align"
+  },
+  "homepage": "https://github.com/liamliu1986/dsh-liam-plugins/tree/main/dsh-session-panel-align",
+  "bugs": "https://github.com/liamliu1986/dsh-liam-plugins/issues",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.2 || ^0.4.0-rc.2"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-session-panel",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

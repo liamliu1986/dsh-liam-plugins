@@ -1,0 +1,4 @@
+- insert:
+    - id: session-panel-align
+      name: '@local/session-panel-align'
+      config: {}
