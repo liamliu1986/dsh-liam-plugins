@@ -1,0 +1,4 @@
+- insert:
+    - id: mailbrief
+      name: '@local/mailbrief'
+      config: {}

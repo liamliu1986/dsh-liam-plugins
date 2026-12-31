@@ -8,6 +8,7 @@ A collection of DeepSeek Harness plugins, one self-contained bundle per top-leve
 
 | 插件名 | 适配 DSH 版本 | 插件版本 | 安装链接 |
 | --- | --- | --- | --- |
+| [邮件简报（dsh-mailbrief）](./dsh-mailbrief) | `^0.4.0-rc.2` | `1.7.0` | [点击前往安装页](https://github.com/liamliu1986/dsh-liam-plugins/tree/main/dsh-mailbrief) |
 | [番茄时钟（dsh-pomodoro-timer）](./dsh-pomodoro-timer) | `^0.3.0-rc.2 \|\| ^0.4.0-rc.2` | `1.3.0` | [点击前往安装页](https://github.com/liamliu1986/dsh-liam-plugins/tree/main/dsh-pomodoro-timer) |
 | [广播电台（dsh-radio）](./dsh-radio) | `^0.3.0-rc.2 \|\| ^0.4.0-rc.2` | `1.0.0` | [点击前往安装页](https://github.com/liamliu1986/dsh-liam-plugins/tree/main/dsh-radio) |
 | [任务进度（dsh-task-progress）](./dsh-task-progress) | `^0.3.0-rc.2 \|\| ^0.4.0-rc.2` | `1.2.0` | [点击前往安装页](https://github.com/liamliu1986/dsh-liam-plugins/tree/main/dsh-task-progress) |
@@ -41,4 +42,5 @@ cd dsh-pomodoro-timer && npm test
 cd dsh-radio && npm test
 cd dsh-task-progress && npm test
 cd dsh-session-panel-align && npm test
+cd dsh-mailbrief && npm test
 ```
