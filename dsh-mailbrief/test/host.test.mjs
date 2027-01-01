@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import net from 'node:net';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   createMailbriefHost,
   CREDENTIAL_KEY,
@@ -260,13 +263,34 @@ const credentials = createCredentials();
 let llmMode = 'ok';
 let llmCalls = 0;
 let selectionModel = 'mock-model';
+const llmRequests = [];
 let fakeNow = Date.parse('2026-12-30T12:00:00Z');
 const fakeLlm = {
+  listProviders() {
+    return [
+      { id: 'mock-provider', name: 'Mock Provider' },
+      { id: 'mock-provider-2', name: 'Second Provider' },
+    ];
+  },
+  async listModels(provider) {
+    if (provider === 'mock-provider') {
+      return [
+        { id: 'mock-model', name: 'Mock Model' },
+        { id: 'mock-model-2', name: 'Mock Model 2' },
+        { id: 'mock-model-3', name: 'Mock Model 3' },
+      ];
+    }
+    if (provider === 'mock-provider-2') return [{ id: 'other-model', name: 'Other Model' }];
+    return [];
+  },
   async *stream(options) {
     llmCalls += 1;
-    assert.equal(options.provider, 'mock-provider');
+    llmRequests.push({ provider: options.provider, model: options.model });
     if (llmMode === 'fail') throw new Error('mock provider unavailable');
-    yield { type: 'text-delta', index: 0, text: '第一行：这是 AI 摘要。\n• 关键事项：请确认会议安排。' };
+    const text = options.model === 'mock-model-3' || options.model === 'other-model'
+      ? `第一行：这是 ${options.model} 生成的 AI 摘要。`
+      : '第一行：这是 AI 摘要。\n• 关键事项：请确认会议安排。';
+    yield { type: 'text-delta', index: 0, text };
     yield { type: 'finish', reason: { kind: 'stop' } };
   },
 };
@@ -503,7 +527,7 @@ assert.equal(llmCalls, beforeDetail.llm + 2, 'the new model summary is cached');
 response = await call(host, 'GET', `/mailbrief/email?account=${accountA.id}&uid=17&uidv=77&refresh=1`);
 assert.equal(response.statusCode, 200);
 assert.equal(mockA.counts.messageFetch, beforeDetail.a.messageFetch + 3);
-assert.equal(llmCalls, beforeDetail.llm + 3);
+assert.equal(llmCalls, beforeDetail.llm + 2, 'refresh reuses the persisted summary for the same email and model');
 
 // A stale UIDVALIDITY from an older list is rejected before reading a body.
 response = await call(host, 'GET', `/mailbrief/email?account=${accountA.id}&uid=14&uidv=999`);
@@ -816,5 +840,162 @@ assert.equal(response.statusCode, 400);
 response = await call(actionHost, 'GET', '/mailbrief/email/action');
 assert.equal(response.statusCode, 405);
 await actionMock.stop();
+
+// AI summaries are persisted per mailbox, UIDVALIDITY, UID and model, and
+// survive a host restart; the user can pin a specific summary model.
+const summaryDir = await mkdtemp(join(tmpdir(), 'mailbrief-summary-'));
+const summaryCacheFile = join(summaryDir, 'summaries.json');
+const preferencesFile = join(summaryDir, 'preferences.json');
+const summaryMock = await createMockImapServer({
+  username: 'dave@example.com', password: 'dave-secret', total: 2, prefix: 'S',
+  uidValidity: 66, day: '30', weekday: 'Wed', unseenParity: 'odd',
+});
+const summaryCredentials = createCredentials();
+const summaryCtx = {
+  credentials: summaryCredentials.service,
+  get(name) {
+    if (name === 'llm') return fakeLlm;
+    if (name === 'credentials') return summaryCredentials.service;
+    if (name === 'agentDefaultModel') return { currentSelection: () => ({ provider: 'mock-provider', model: selectionModel }) };
+    return undefined;
+  },
+};
+const summaryDeps = {
+  now: () => fakeNow,
+  imapOptions: {
+    createSocket: (options) => net.connect({ host: options.host, port: options.port }),
+    connectEvent: 'connect',
+    connectTimeoutMs: 2000,
+  },
+  summaryCacheFile,
+  preferencesFile,
+};
+const summaryHost = createMailbriefHost(summaryCtx, summaryDeps);
+selectionModel = 'mock-model';
+llmMode = 'ok';
+response = await call(summaryHost, 'POST', '/mailbrief/accounts', {
+  provider: 'custom', email: 'dave@example.com', displayName: '摘要测试',
+  imapHost: '127.0.0.1', imapPort: summaryMock.port, username: 'dave@example.com',
+  password: 'dave-secret', credentialType: 'password', useAiSummary: true,
+});
+assert.equal(response.statusCode, 200);
+const summaryAccount = response.body.account;
+
+response = await call(summaryHost, 'GET', '/mailbrief/inbox?refresh=1');
+assert.equal(response.statusCode, 200);
+assert.equal(response.body.emails.length, 2);
+
+response = await call(summaryHost, 'GET', '/mailbrief/models');
+assert.equal(response.statusCode, 200);
+assert.deepEqual(response.body.providers.map(item => item.id), ['mock-provider', 'mock-provider-2']);
+assert.deepEqual(response.body.providers[0].models.map(item => item.id), ['mock-model', 'mock-model-2', 'mock-model-3']);
+assert.equal(response.body.selected, null);
+assert.deepEqual(response.body.defaultModel, { provider: 'mock-provider', model: 'mock-model' });
+
+const beforeSummary = llmCalls;
+response = await call(summaryHost, 'GET', `/mailbrief/email?account=${summaryAccount.id}&uid=2&uidv=66`);
+assert.equal(response.statusCode, 200);
+assert.equal(response.body.email.summaryKind, 'ai');
+assert.deepEqual(response.body.email.summaryModel, { provider: 'mock-provider', model: 'mock-model' });
+assert.equal(llmCalls, beforeSummary + 1);
+response = await call(summaryHost, 'GET', `/mailbrief/email?account=${summaryAccount.id}&uid=2&uidv=66&refresh=1`);
+assert.equal(response.statusCode, 200);
+assert.equal(llmCalls, beforeSummary + 1, 'forced detail refresh reuses the same model summary');
+const cacheAfterFirst = JSON.parse(await readFile(summaryCacheFile, 'utf8'));
+assert.equal(Object.keys(cacheAfterFirst.entries).length, 1);
+assert.equal(JSON.stringify(cacheAfterFirst).includes('这是第 2 封邮件正文'), false, 'summary cache never stores the raw email body');
+
+// A new host process reading the same native files does not call the model again.
+const summaryHost2 = createMailbriefHost(summaryCtx, summaryDeps);
+const beforeRestartReuse = llmCalls;
+response = await call(summaryHost2, 'GET', '/mailbrief/inbox?refresh=1');
+assert.equal(response.statusCode, 200);
+response = await call(summaryHost2, 'GET', `/mailbrief/email?account=${summaryAccount.id}&uid=2&uidv=66`);
+assert.equal(response.statusCode, 200);
+assert.equal(response.body.email.summaryKind, 'ai');
+assert.equal(llmCalls, beforeRestartReuse, 'persisted AI summary is reused after restart');
+
+// Pin a different model; the same message gets one new summary for that model.
+response = await call(summaryHost, 'POST', '/mailbrief/summary-model', {
+  summaryModel: { provider: 'mock-provider', model: 'mock-model-3' },
+});
+assert.equal(response.statusCode, 200);
+assert.deepEqual(response.body.summaryModel, { provider: 'mock-provider', model: 'mock-model-3' });
+response = await call(summaryHost, 'GET', '/mailbrief/models');
+assert.deepEqual(response.body.selected, { provider: 'mock-provider', model: 'mock-model-3' });
+const beforePinned = llmCalls;
+response = await call(summaryHost, 'GET', `/mailbrief/email?account=${summaryAccount.id}&uid=2&uidv=66&refresh=1`);
+assert.equal(response.statusCode, 200);
+assert.equal(response.body.email.summaryKind, 'ai');
+assert.deepEqual(response.body.email.summaryModel, { provider: 'mock-provider', model: 'mock-model-3' });
+assert.match(response.body.email.summary, /mock-model-3/);
+assert.equal(llmCalls, beforePinned + 1);
+assert.deepEqual(llmRequests.at(-1), { provider: 'mock-provider', model: 'mock-model-3' });
+response = await call(summaryHost, 'GET', `/mailbrief/email?account=${summaryAccount.id}&uid=2&uidv=66&refresh=1`);
+assert.equal(llmCalls, beforePinned + 1, 'pinned model summary is reused');
+
+// Changing the DSH default does not affect an explicit summary model.
+selectionModel = 'mock-model-2';
+response = await call(summaryHost, 'GET', `/mailbrief/email?account=${summaryAccount.id}&uid=2&uidv=66&refresh=1`);
+assert.equal(response.statusCode, 200);
+assert.deepEqual(response.body.email.summaryModel, { provider: 'mock-provider', model: 'mock-model-3' });
+assert.equal(llmCalls, beforePinned + 1);
+
+// Clearing the pinned model follows the current DSH default again.
+response = await call(summaryHost, 'POST', '/mailbrief/summary-model', { summaryModel: null });
+assert.equal(response.statusCode, 200);
+assert.equal(response.body.summaryModel, null);
+const beforeFollowDefault = llmCalls;
+response = await call(summaryHost, 'GET', `/mailbrief/email?account=${summaryAccount.id}&uid=2&uidv=66&refresh=1`);
+assert.equal(response.statusCode, 200);
+assert.deepEqual(response.body.email.summaryModel, { provider: 'mock-provider', model: 'mock-model-2' });
+assert.equal(llmCalls, beforeFollowDefault + 1);
+response = await call(summaryHost, 'POST', '/mailbrief/summary-model', {
+  summaryModel: { provider: 'mock-provider', model: 'not-a-model' },
+});
+assert.equal(response.statusCode, 400);
+const savedPreferences = JSON.parse(await readFile(preferencesFile, 'utf8'));
+assert.equal(savedPreferences.summaryModel, null);
+
+// The cache file follows the current aggregated page: only the latest 15
+// messages may have persisted summaries, and messages outside it are not stored.
+const summaryMock2 = await createMockImapServer({
+  username: 'erin@example.com', password: 'erin-secret', total: 20, prefix: 'N',
+  uidValidity: 67, day: '31', weekday: 'Thu', unseenParity: 'odd',
+});
+response = await call(summaryHost, 'POST', '/mailbrief/accounts', {
+  provider: 'custom', email: 'erin@example.com', displayName: '第二页邮箱',
+  imapHost: '127.0.0.1', imapPort: summaryMock2.port, username: 'erin@example.com',
+  password: 'erin-secret', credentialType: 'password', useAiSummary: true,
+});
+assert.equal(response.statusCode, 200);
+const secondSummaryAccount = response.body.account;
+response = await call(summaryHost, 'GET', '/mailbrief/inbox?refresh=1');
+assert.equal(response.statusCode, 200);
+assert.equal(response.body.emails.length, 15);
+assert.ok(response.body.emails.every(item => item.accountId === secondSummaryAccount.id));
+assert.equal(response.body.emails[0].uid, 20);
+assert.equal(response.body.emails.at(-1).uid, 6);
+let pageCache = JSON.parse(await readFile(summaryCacheFile, 'utf8'));
+assert.equal(Object.keys(pageCache.entries).length, 0, 'summaries for messages leaving the page are pruned');
+
+response = await call(summaryHost, 'GET', `/mailbrief/email?account=${secondSummaryAccount.id}&uid=20&uidv=67`);
+assert.equal(response.statusCode, 200);
+assert.equal(response.body.email.summaryKind, 'ai');
+pageCache = JSON.parse(await readFile(summaryCacheFile, 'utf8'));
+const pageKeys = Object.keys(pageCache.entries);
+assert.equal(pageKeys.length, 1);
+assert.equal(JSON.parse(pageKeys[0])[3], 20);
+
+response = await call(summaryHost, 'GET', `/mailbrief/email?account=${secondSummaryAccount.id}&uid=5&uidv=67`);
+assert.equal(response.statusCode, 200);
+assert.equal(response.body.email.summaryKind, 'ai');
+pageCache = JSON.parse(await readFile(summaryCacheFile, 'utf8'));
+assert.equal(Object.keys(pageCache.entries).length, 1, 'a message outside the current page is never persisted');
+assert.equal(JSON.parse(Object.keys(pageCache.entries)[0])[3], 20);
+
+await summaryMock2.stop();
+await summaryMock.stop();
+await rm(summaryDir, { recursive: true, force: true });
 
 console.log('PASS multi-mailbox host routes, unread totals, aggregation, credentials, caches and privacy fences');

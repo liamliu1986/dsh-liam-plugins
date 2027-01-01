@@ -1,9 +1,9 @@
 {
   "name": "@local/mailbrief",
-  "version": "1.7.0",
+  "version": "1.8.1",
   "private": true,
   "type": "module",
-  "description": "Left-sidebar unread count and merged latest-15 email brief across multiple IMAP mailboxes, with manual Check mail and background polling, one-click Gmail and Outlook browser OAuth, authorization-code or password login for custom IMAP, click-to-open AI or local summaries, remote read/flag/Trash actions, and in-app account management.",
+  "description": "Left-sidebar unread count and merged latest-15 email brief across multiple IMAP mailboxes, with manual Check mail and background polling, one-click Gmail and Outlook browser OAuth, authorization-code or password login for custom IMAP, click-to-open AI or local summaries with a selectable summary model and a current-15-page AI summary cache, remote read/flag/Trash actions, and in-app account management.",
   "scripts": {
     "test": "node --check client.js && node --check index.js && node test/mime.test.mjs && node test/imap.test.mjs && node test/summary.test.mjs && node test/client.test.mjs && node test/host.test.mjs && node test/oauth.test.mjs"
   },

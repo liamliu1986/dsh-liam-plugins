@@ -121,6 +121,10 @@ assert.match(source, /props\.onEmailAction\(isFlagged \? 'unflag' : 'flag'\)/, '
 assert.match(source, /id: 'mb-fetch-mail'/, 'the main page has a visible fetch-mail button');
 assert.match(source, /tr\('page\.fetchMail'\)/, 'the fetch button is labelled Check mail');
 assert.match(source, /className: 'mb-list-fetched'/, 'the list shows when mail was last fetched');
+assert.match(source, /id: 'mb-summary-model'/, 'settings expose the summary model selector');
+assert.match(source, /apiFetch\('\/models'/, 'the client loads available DSH models');
+assert.match(source, /apiFetch\('\/summary-model'/, 'the client saves the selected summary model');
+assert.match(source, /className: 'mb-summary-model'/, 'the summary card shows which model produced an AI summary');
 assert.match(source, /initialProvider = accUsesOAuth \? acc\.provider : \(acc \? 'custom' : 'gmail'\)/, 'new accounts start on the one-click Gmail form');
 
 // Every literal tr() key must exist in both dictionaries; dynamic prefix keys

@@ -10,9 +10,9 @@ import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { domainToASCII } from 'node:url';
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile, rename, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { openImap, ImapError } from './lib/imap.js';
 import { proxyFetch } from './lib/proxy.js';
@@ -40,6 +40,9 @@ export const MAX_ACCOUNTS = 20;
 export const OAUTH_CALLBACK_PATH = '/mailbrief-oauth-callback';
 export const GOOGLE_OAUTH_CLIENT_FILE = join(homedir(), '.dsh', 'mailbrief-google-oauth.json');
 export const MICROSOFT_OAUTH_CLIENT_FILE = join(homedir(), '.dsh', 'mailbrief-microsoft-oauth.json');
+export const SUMMARY_CACHE_FILE = join(homedir(), '.dsh', 'mailbrief-summary-cache.json');
+export const PREFERENCES_FILE = join(homedir(), '.dsh', 'mailbrief-preferences.json');
+const MAX_PERSISTED_SUMMARIES = 500;
 const OAUTH_PENDING_TTL_MS = 10 * 60_000;
 const OAUTH_COMPLETED_TTL_MS = 5 * 60_000;
 const MAX_OAUTH_PENDING = 50;
@@ -627,6 +630,20 @@ function detectSystemProxyUrl() {
   }
 }
 
+function normalizeModelSelection(value) {
+  if (!isRecord(value)) return null;
+  const provider = cleanText(value.provider, 160);
+  const model = cleanText(value.model, 240);
+  if (!provider || !model || /[\r\n\0]/.test(provider) || /[\r\n\0]/.test(model)) return null;
+  return { provider, model };
+}
+
+function normalizePreferences(value) {
+  return {
+    summaryModel: isRecord(value) ? normalizeModelSelection(value.summaryModel) : null,
+  };
+}
+
 /**
  * Build the host feature object. `deps` is for tests: `imapOptions` is passed
  * to openImap and `now` overrides the clock for cache tests.
@@ -645,6 +662,17 @@ export function createMailbriefHost(ctx, deps = {}) {
   const now = typeof deps.now === 'function' ? deps.now : () => Date.now();
   let proxyCacheAt = 0;
   let proxyCacheValue = '';
+  const summaryCacheFile = typeof deps.summaryCacheFile === 'string' ? deps.summaryCacheFile : '';
+  const preferencesFile = typeof deps.preferencesFile === 'string' ? deps.preferencesFile : '';
+  const persistedSummaries = new Map();
+  let currentPageKeys = null;
+  let summaryCacheLoaded = false;
+  let summaryCacheLoadPromise = null;
+  let summaryWriteChain = Promise.resolve();
+  let preferences = { summaryModel: null };
+  let preferencesLoaded = false;
+  let preferencesLoadPromise = null;
+  let preferencesWriteChain = Promise.resolve();
 
   function getSystemProxyUrl() {
     if (deps.proxyUrl !== undefined) return deps.proxyUrl ? String(deps.proxyUrl) : '';
@@ -734,6 +762,223 @@ export function createMailbriefHost(ctx, deps = {}) {
       pending.expiryTimer = null;
     }
     closePendingLoopback(pending);
+  }
+
+  function getLlmService() {
+    return typeof ctx.get === 'function' ? ctx.get('llm') : undefined;
+  }
+
+  function getDefaultSelection() {
+    const defaultModel = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined;
+    try {
+      const selection = defaultModel && typeof defaultModel.currentSelection === 'function'
+        ? defaultModel.currentSelection()
+        : null;
+      return normalizeModelSelection(selection);
+    } catch {
+      return null;
+    }
+  }
+
+  async function ensurePreferencesLoaded() {
+    if (preferencesLoaded) return preferences;
+    if (!preferencesLoadPromise) {
+      preferencesLoadPromise = (async () => {
+        if (preferencesFile) {
+          try {
+            preferences = normalizePreferences(JSON.parse(await readFile(preferencesFile, 'utf8')));
+          } catch {
+            preferences = { summaryModel: null };
+          }
+        }
+        preferencesLoaded = true;
+        return preferences;
+      })();
+    }
+    return preferencesLoadPromise;
+  }
+
+  async function savePreferences(next) {
+    preferences = normalizePreferences(next);
+    preferencesLoaded = true;
+    if (!preferencesFile) return preferences;
+    preferencesWriteChain = preferencesWriteChain.catch(() => {}).then(async () => {
+      await mkdir(dirname(preferencesFile), { recursive: true });
+      const temp = preferencesFile + '.' + process.pid + '.tmp';
+      await writeFile(temp, JSON.stringify({ version: 1, ...preferences }, null, 2), 'utf8');
+      await rename(temp, preferencesFile);
+    });
+    try {
+      await preferencesWriteChain;
+    } catch {
+      throw new MailbriefError('save-failed', '无法保存邮件摘要设置，请检查本机磁盘权限。', 500);
+    }
+    return preferences;
+  }
+
+  function isValidSummaryEntry(value) {
+    return isRecord(value)
+      && typeof value.summary === 'string' && value.summary.trim() !== ''
+      && typeof value.provider === 'string' && value.provider !== ''
+      && typeof value.model === 'string' && value.model !== '';
+  }
+
+  async function ensureSummaryCacheLoaded() {
+    if (summaryCacheLoaded) return;
+    if (!summaryCacheLoadPromise) {
+      summaryCacheLoadPromise = (async () => {
+        if (summaryCacheFile) {
+          try {
+            const parsed = JSON.parse(await readFile(summaryCacheFile, 'utf8'));
+            const entries = isRecord(parsed) && isRecord(parsed.entries) ? parsed.entries : {};
+            for (const [key, value] of Object.entries(entries)) {
+              if (persistedSummaries.size >= MAX_PERSISTED_SUMMARIES) break;
+              if (isValidSummaryEntry(value)) persistedSummaries.set(key, value);
+            }
+          } catch {
+            // Missing or corrupt summary caches are non-fatal; they are regenerated.
+          }
+        }
+        summaryCacheLoaded = true;
+      })();
+    }
+    await summaryCacheLoadPromise;
+  }
+
+  function persistSummaryCache() {
+    if (!summaryCacheFile) return Promise.resolve();
+    const snapshot = Object.fromEntries(persistedSummaries);
+    summaryWriteChain = summaryWriteChain.catch(() => {}).then(async () => {
+      await mkdir(dirname(summaryCacheFile), { recursive: true });
+      const temp = summaryCacheFile + '.' + process.pid + '.tmp';
+      await writeFile(temp, JSON.stringify({ version: 1, entries: snapshot }), 'utf8');
+      await rename(temp, summaryCacheFile);
+    });
+    return summaryWriteChain.catch(() => {});
+  }
+
+  function summaryCacheKey(account, configKey, validity, uid, modelKey) {
+    return JSON.stringify([account.id, configKey, validity ?? null, uid, modelKey]);
+  }
+
+  function pageIdentityKey(accountId, validity, uid) {
+    return JSON.stringify([accountId, validity ?? null, uid]);
+  }
+
+  async function prunePersistedSummariesToCurrentPage() {
+    if (!currentPageKeys) return;
+    await ensureSummaryCacheLoaded();
+    let changed = false;
+    for (const key of Array.from(persistedSummaries.keys())) {
+      try {
+        const parts = JSON.parse(key);
+        if (!Array.isArray(parts) || !currentPageKeys.has(pageIdentityKey(parts[0], parts[2], parts[3]))) {
+          persistedSummaries.delete(key);
+          changed = true;
+        }
+      } catch {
+        persistedSummaries.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) await persistSummaryCache();
+  }
+
+  async function rememberAiSummary(key, summary, selection) {
+    await ensureSummaryCacheLoaded();
+    if (persistedSummaries.has(key)) persistedSummaries.delete(key);
+    persistedSummaries.set(key, {
+      summary,
+      provider: selection.provider,
+      model: selection.model,
+      createdAt: new Date(now()).toISOString(),
+    });
+    while (persistedSummaries.size > MAX_PERSISTED_SUMMARIES) {
+      const oldest = persistedSummaries.keys().next().value;
+      if (oldest === undefined) break;
+      persistedSummaries.delete(oldest);
+    }
+    await persistSummaryCache();
+  }
+
+  async function forgetAccountSummaries(accountId) {
+    await ensureSummaryCacheLoaded();
+    let changed = false;
+    for (const key of Array.from(persistedSummaries.keys())) {
+      try {
+        const parts = JSON.parse(key);
+        if (Array.isArray(parts) && parts[0] === accountId) {
+          persistedSummaries.delete(key);
+          changed = true;
+        }
+      } catch {
+        persistedSummaries.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) await persistSummaryCache();
+  }
+
+  async function listSummaryModels() {
+    const prefs = await ensurePreferencesLoaded();
+    const llm = getLlmService();
+    if (!llm || typeof llm.listProviders !== 'function') {
+      throw new MailbriefError('models-unavailable', '当前 DSH 未提供模型列表接口。', 503);
+    }
+    let rawProviders;
+    try {
+      rawProviders = await llm.listProviders();
+    } catch {
+      throw new MailbriefError('models-unavailable', '无法读取 DSH 模型列表，请稍后重试。', 503);
+    }
+    const providers = [];
+    for (const provider of Array.isArray(rawProviders) ? rawProviders : []) {
+      const providerId = typeof provider?.id === 'string' ? provider.id : '';
+      if (!providerId) continue;
+      let rawModels = [];
+      try {
+        if (typeof llm.listModels === 'function') rawModels = await llm.listModels(providerId);
+      } catch {
+        rawModels = [];
+      }
+      const models = (Array.isArray(rawModels) ? rawModels : [])
+        .filter(model => model && typeof model.id === 'string' && model.id)
+        .map(model => ({
+          id: model.id,
+          name: typeof model.name === 'string' && model.name ? model.name : model.id,
+          description: typeof model.description === 'string' ? model.description : '',
+        }));
+      if (models.length > 0) {
+        providers.push({
+          id: providerId,
+          name: typeof provider.name === 'string' && provider.name ? provider.name : providerId,
+          models,
+        });
+      }
+    }
+    return {
+      providers,
+      selected: prefs.summaryModel,
+      defaultModel: getDefaultSelection(),
+    };
+  }
+
+  async function setSummaryModel(value) {
+    let normalized = null;
+    if (value !== null) {
+      normalized = normalizeModelSelection(value);
+      if (!normalized) {
+        throw new MailbriefError('bad-request', '摘要模型参数无效。', 400);
+      }
+      const catalog = await listSummaryModels();
+      const provider = catalog.providers.find(item => item.id === normalized.provider);
+      if (!provider || !provider.models.some(model => model.id === normalized.model)) {
+        throw new MailbriefError('bad-request', '所选摘要模型当前不可用，请重新选择。', 400);
+      }
+    }
+    await ensurePreferencesLoaded();
+    const saved = await savePreferences({ ...preferences, summaryModel: normalized });
+    return saved.summaryModel;
   }
 
   function getOAuthRedirectUri(providerOrKey = 'gmail') {
@@ -1420,6 +1665,8 @@ export function createMailbriefHost(ctx, deps = {}) {
     const accounts = await getAccounts();
     const fetchedAt = new Date(now()).toISOString();
     if (accounts.length === 0) {
+      currentPageKeys = new Set();
+      await prunePersistedSummariesToCurrentPage();
       return { configured: false, accounts: [], emails: [], unreadCount: 0, failedCount: 0, fetchedAt };
     }
     const results = await Promise.all(accounts.map(async (account) => {
@@ -1462,10 +1709,22 @@ export function createMailbriefHost(ctx, deps = {}) {
       }
     }
     merged.sort(compareEmailsNewestFirst);
+    const pageEmails = merged.slice(0, INBOX_LIMIT);
+    // A temporary full outage is not a new page: keep the last known page's
+    // summaries instead of wiping them merely because the mailboxes are offline.
+    if (failedCount < accounts.length) {
+      const validityByAccount = new Map(statusAccounts.map(account => [account.id, account.uidValidity]));
+      currentPageKeys = new Set(pageEmails.map(email => pageIdentityKey(
+        email.accountId,
+        validityByAccount.get(email.accountId),
+        email.uid,
+      )));
+      await prunePersistedSummariesToCurrentPage();
+    }
     return {
       configured: true,
       accounts: statusAccounts,
-      emails: merged.slice(0, INBOX_LIMIT),
+      emails: pageEmails,
       unreadCount,
       failedCount,
       fetchedAt,
@@ -1494,14 +1753,9 @@ export function createMailbriefHost(ctx, deps = {}) {
       ? claimedValidity
       : (validInboxCache ? validInboxCache.value.uidValidity : null);
 
-    const llm = typeof ctx.get === 'function' ? ctx.get('llm') : undefined;
-    const defaultModel = typeof ctx.get === 'function' ? ctx.get('agentDefaultModel') : undefined;
-    let selection = null;
-    try {
-      selection = defaultModel && typeof defaultModel.currentSelection === 'function'
-        ? defaultModel.currentSelection()
-        : null;
-    } catch { selection = null; }
+    const preferencesSnapshot = await ensurePreferencesLoaded();
+    const llm = getLlmService();
+    const selection = preferencesSnapshot.summaryModel || getDefaultSelection();
     const useAi = account.useAiSummary === true;
     const modelKey = useAi
       ? (selection && selection.provider && selection.model ? `${selection.provider}|${selection.model}` : 'ai|unavailable')
@@ -1527,6 +1781,7 @@ export function createMailbriefHost(ctx, deps = {}) {
           throw new MailbriefError('uidvalidity-changed', '邮箱的邮件编号已更新，列表已刷新，请重新选择邮件', 409);
         }
         const actualValidity = selected.uidValidity ?? preKnownValidity;
+        const onCurrentPage = Boolean(currentPageKeys && currentPageKeys.has(pageIdentityKey(account.id, actualValidity, id)));
         const key = makeKey(actualValidity);
         if (!force) {
           const cached = detailCache.get(key);
@@ -1540,25 +1795,45 @@ export function createMailbriefHost(ctx, deps = {}) {
         }
         const fetched = await session.fetchMessage(id, { sizeHint });
         const parsed = parseMessage(fetched.raw, { fallbackDate: fetched.internalDate });
-        let timeoutSignal;
-        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-          timeoutSignal = AbortSignal.timeout(MAX_SUMMARY_TIMEOUT_MS);
-        } else if (typeof AbortController !== 'undefined') {
-          const controller = new AbortController();
-          timeoutTimer = setTimeout(() => controller.abort(), MAX_SUMMARY_TIMEOUT_MS);
-          timeoutSignal = controller.signal;
-          if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
-        }
-        const summarized = await summarizeEmail({
-          email: parsed,
-          llm,
-          selection,
-          useAi,
-          signal: timeoutSignal,
-        });
-        if (timeoutTimer) {
-          clearTimeout(timeoutTimer);
-          timeoutTimer = undefined;
+        await ensureSummaryCacheLoaded();
+        const persistentKey = onCurrentPage && useAi && selection
+          ? summaryCacheKey(account, configKey, actualValidity, id, modelKey)
+          : '';
+        const persisted = persistentKey ? persistedSummaries.get(persistentKey) : null;
+        let summarized;
+        if (persisted) {
+          summarized = {
+            summary: persisted.summary,
+            summaryKind: 'ai',
+            fallbackReason: '',
+            summaryModel: { provider: persisted.provider, model: persisted.model },
+          };
+        } else {
+          let timeoutSignal;
+          if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+            timeoutSignal = AbortSignal.timeout(MAX_SUMMARY_TIMEOUT_MS);
+          } else if (typeof AbortController !== 'undefined') {
+            const controller = new AbortController();
+            timeoutTimer = setTimeout(() => controller.abort(), MAX_SUMMARY_TIMEOUT_MS);
+            timeoutSignal = controller.signal;
+            if (typeof timeoutTimer.unref === 'function') timeoutTimer.unref();
+          }
+          const generated = await summarizeEmail({
+            email: parsed,
+            llm,
+            selection,
+            useAi,
+            signal: timeoutSignal,
+          });
+          if (timeoutTimer) {
+            clearTimeout(timeoutTimer);
+            timeoutTimer = undefined;
+          }
+          summarized = generated;
+          if (useAi && generated.summaryKind === 'ai' && selection && persistentKey) {
+            await rememberAiSummary(persistentKey, generated.summary, selection);
+            summarized = { ...generated, summaryModel: { provider: selection.provider, model: selection.model } };
+          }
         }
         const value = {
           accountId: account.id,
@@ -1580,6 +1855,7 @@ export function createMailbriefHost(ctx, deps = {}) {
           attachments: parsed.attachments,
           summary: summarized.summary,
           summaryKind: summarized.summaryKind,
+          summaryModel: summarized.summaryModel || null,
           fallbackReason: summarized.fallbackReason ? redact(summarized.fallbackReason, account.password) : '',
           truncated: Boolean(fetched.truncated),
           uidValidity: actualValidity,
@@ -1697,12 +1973,16 @@ export function createMailbriefHost(ctx, deps = {}) {
     await writeAccounts(accounts);
     oauthTokenCache.delete(id);
     clearMailCaches();
+    await forgetAccountSummaries(id);
     return { removed: true, id };
   }
 
   async function disconnectAll() {
     await credentials.deleteRecord(CREDENTIAL_KEY);
     await credentials.deleteRecord(LEGACY_CREDENTIAL_KEY);
+    await ensureSummaryCacheLoaded();
+    persistedSummaries.clear();
+    await persistSummaryCache();
     clearCaches();
   }
 
@@ -1775,6 +2055,24 @@ export function createMailbriefHost(ctx, deps = {}) {
         sendJson(response, 200, { ok: true, ...result });
         return;
       }
+      if (path === '/mailbrief/models' && method === 'GET') {
+        const value = await listSummaryModels();
+        sendJson(response, 200, { ok: true, ...value });
+        return;
+      }
+      if (path === '/mailbrief/summary-model' && method === 'POST') {
+        const body = await readJsonBody(request);
+        if (!isRecord(body) || !Object.prototype.hasOwnProperty.call(body, 'summaryModel')) {
+          throw new MailbriefError('bad-request', '缺少摘要模型设置。', 400);
+        }
+        const summaryModel = await setSummaryModel(body.summaryModel);
+        sendJson(response, 200, {
+          ok: true,
+          summaryModel,
+          defaultModel: getDefaultSelection(),
+        });
+        return;
+      }
       if (path === '/mailbrief/oauth/config' && method === 'GET') {
         sendJson(response, 200, {
           ok: true,
@@ -1815,6 +2113,8 @@ export function createMailbriefHost(ctx, deps = {}) {
         '/mailbrief/inbox',
         '/mailbrief/email',
         '/mailbrief/email/action',
+        '/mailbrief/models',
+        '/mailbrief/summary-model',
         '/mailbrief/oauth/config',
         '/mailbrief/oauth/start',
         '/mailbrief/oauth/status',
@@ -1846,7 +2146,10 @@ export function createMailbriefHost(ctx, deps = {}) {
 }
 
 export function apply(ctx) {
-  const host = createMailbriefHost(ctx);
+  const host = createMailbriefHost(ctx, {
+    summaryCacheFile: SUMMARY_CACHE_FILE,
+    preferencesFile: PREFERENCES_FILE,
+  });
   if (!ctx.webServer || typeof ctx.webServer.register !== 'function') {
     throw new Error('mailbrief requires the webServer service');
   }

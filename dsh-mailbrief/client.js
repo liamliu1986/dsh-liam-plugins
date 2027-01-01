@@ -80,6 +80,7 @@ window.__ModuleLoader__.load({
       'mail.aiFallback': 'AI 摘要暂不可用，已显示本地摘要。',
       'mail.original': '查看原文摘录',
       'mail.originalTruncated': '仅显示前 {count} 字，完整正文请前往邮箱查看。',
+      'mail.summaryModel': '模型：{model}',
       'mail.attachments': '附件 {count} 个',
       'mail.noSubject': '（无主题）',
       'mail.unknownSender': '未知发件人',
@@ -143,7 +144,15 @@ window.__ModuleLoader__.load({
       'settings.imapPort': '端口',
       'settings.securityNote': '仅支持 SSL/TLS 加密的 IMAP 连接（通常端口 993）。',
       'settings.ai': '使用 AI 生成邮件摘要',
-      'settings.aiHint': '开启后，点击邮件时会把邮件正文发送给当前 DSH 默认模型；模型不可用时会自动改用本地摘要。',
+      'settings.modelTitle': 'AI 总结模型',
+      'settings.modelLabel': '用于生成邮件摘要的模型',
+      'settings.modelFollowDefault': '跟随 DSH 默认模型（{model}）',
+      'settings.modelDefaultMissing': '未配置默认模型',
+      'settings.modelHint': '这里指定后，所有开启 AI 摘要的邮箱都会使用该模型。同一封邮件对同一模型只生成一次并保存，之后直接复用。',
+      'settings.modelLoading': '正在读取 DSH 可用模型…',
+      'settings.modelSaving': '正在保存模型设置…',
+      'settings.modelSaved': '已保存并切换摘要模型。',
+      'settings.aiHint': '开启后，点击邮件时会把正文发送给上方指定的总结模型（未指定则使用 DSH 默认模型）；同一封邮件对同一模型只生成一次并保存，模型不可用时自动回退本地摘要。',
       'settings.aiOffHint': '关闭后仅使用本地摘录式摘要，不会把邮件正文发送给模型。',
       'settings.submit': '连接并验证邮箱',
       'settings.submitSaved': '保存并验证',
@@ -290,6 +299,7 @@ window.__ModuleLoader__.load({
       'mail.aiFallback': 'AI summary was unavailable; showing a local summary instead.',
       'mail.original': 'Show original excerpt',
       'mail.originalTruncated': 'Showing the first {count} characters. Open the mailbox for the full message.',
+      'mail.summaryModel': 'Model: {model}',
       'mail.attachments': '{count} attachments',
       'mail.noSubject': '(No subject)',
       'mail.unknownSender': 'Unknown sender',
@@ -353,7 +363,15 @@ window.__ModuleLoader__.load({
       'settings.imapPort': 'Port',
       'settings.securityNote': 'IMAP over SSL/TLS only (usually port 993).',
       'settings.ai': 'Summarize emails with AI',
-      'settings.aiHint': 'When on, clicking an email sends its body to the current DSH default model. If the model is unavailable, Mailbrief falls back to a local summary.',
+      'settings.modelTitle': 'AI summary model',
+      'settings.modelLabel': 'Model used for email summaries',
+      'settings.modelFollowDefault': 'Follow DSH default ({model})',
+      'settings.modelDefaultMissing': 'No default model configured',
+      'settings.modelHint': 'When chosen, every mailbox with AI summaries enabled uses this model. Each email is summarized once per model and the result is reused.',
+      'settings.modelLoading': 'Loading available DSH models…',
+      'settings.modelSaving': 'Saving model setting…',
+      'settings.modelSaved': 'Summary model saved and switched.',
+      'settings.aiHint': 'When on, clicking an email sends its body to the summary model chosen above (or the DSH default when none is chosen). Each email is summarized once per model and reused; failures fall back to a local summary.',
       'settings.aiOffHint': 'When off, Mailbrief uses an extractive local summary and sends no email body to a model.',
       'settings.submit': 'Connect and verify mailbox',
       'settings.submitSaved': 'Save and verify',
@@ -1105,7 +1123,14 @@ window.__ModuleLoader__.load({
       nodes.push(h('section', { key: 'summary', className: 'mb-summary-card', 'aria-label': tr('mail.summary') },
         h('div', { className: 'mb-summary-head' },
           h('div', { className: 'mb-summary-title' }, h(IconSparkle, { size: 15 }), h('span', null, tr('mail.summary'))),
-          h('span', { className: 'mb-badge mb-badge-' + summaryKind }, badgeText)),
+          h('div', { className: 'mb-summary-meta' },
+            summaryKind === 'ai' && data.summaryModel
+              ? h('span', {
+                  className: 'mb-summary-model',
+                  title: data.summaryModel.provider + ' / ' + data.summaryModel.model
+                }, tr('mail.summaryModel', { model: data.summaryModel.model }))
+              : null,
+            h('span', { className: 'mb-badge mb-badge-' + summaryKind }, badgeText))),
         h('div', { className: 'mb-summary-body' }, renderSummaryLines(summaryText)),
         summaryKind === 'local' && data.fallbackReason
           ? h('div', { className: 'mb-summary-note', title: String(data.fallbackReason) }, tr('mail.aiFallback'))
@@ -1608,12 +1633,44 @@ window.__ModuleLoader__.load({
       var [removeId, setRemoveId] = React.useState(null);
       var [removing, setRemoving] = React.useState(false);
       var [actionError, setActionError] = React.useState('');
+      var [modelCatalog, setModelCatalog] = React.useState(null);
+      var [modelLoading, setModelLoading] = React.useState(false);
+      var [modelSaving, setModelSaving] = React.useState(false);
+      var [modelError, setModelError] = React.useState('');
+      var [modelSaved, setModelSaved] = React.useState(false);
+      var modelSavedTimerRef = React.useRef(null);
       var mountedRef = React.useRef(true);
 
       React.useEffect(function () {
         mountedRef.current = true;
-        return function () { mountedRef.current = false; };
+        return function () {
+          mountedRef.current = false;
+          if (modelSavedTimerRef.current) {
+            clearTimeout(modelSavedTimerRef.current);
+            modelSavedTimerRef.current = null;
+          }
+        };
       }, []);
+
+      React.useEffect(function () {
+        if (props.demo) return undefined;
+        var alive = true;
+        setModelLoading(true);
+        setModelError('');
+        apiFetch('/models')
+          .then(function (res) {
+            if (!alive) return;
+            setModelCatalog(res);
+          })
+          .catch(function (err) {
+            if (!alive) return;
+            setModelError(localizedError(err));
+          })
+          .then(function () {
+            if (alive) setModelLoading(false);
+          });
+        return function () { alive = false; };
+      }, [props.demo]);
 
       if (props.demo) {
         return h('div', { className: 'mb-settings-scroll' },
@@ -1639,6 +1696,44 @@ window.__ModuleLoader__.load({
       var editingAccount = editingId && editingId !== '__new__'
         ? (accounts.filter(function (account) { return account.id === editingId; })[0] || null)
         : null;
+
+      function handleModelChange(event) {
+        if (modelSaving) return;
+        var raw = event.target.value;
+        var selection = null;
+        if (raw) {
+          try {
+            selection = JSON.parse(raw);
+          } catch (err) {
+            return;
+          }
+        }
+        setModelSaving(true);
+        setModelError('');
+        setModelSaved(false);
+        apiFetch('/summary-model', { method: 'POST', body: { summaryModel: selection } })
+          .then(function (res) {
+            if (!mountedRef.current) return;
+            setModelSaving(false);
+            setModelSaved(true);
+            setModelCatalog(function (prev) {
+              return Object.assign({}, prev || {}, {
+                selected: res.summaryModel || null,
+                defaultModel: res.defaultModel || null,
+              });
+            });
+            if (modelSavedTimerRef.current) clearTimeout(modelSavedTimerRef.current);
+            modelSavedTimerRef.current = setTimeout(function () {
+              if (mountedRef.current) setModelSaved(false);
+            }, 1800);
+            if (typeof props.onSummaryModelChanged === 'function') props.onSummaryModelChanged();
+          })
+          .catch(function (err) {
+            if (!mountedRef.current) return;
+            setModelSaving(false);
+            setModelError(localizedError(err));
+          });
+      }
 
       function handleRemove(id) {
         if (removing) return;
@@ -1698,6 +1793,45 @@ window.__ModuleLoader__.load({
             })));
       }
 
+      var selectedModelValue = modelCatalog && modelCatalog.selected
+        && modelCatalog.selected.provider && modelCatalog.selected.model
+        ? JSON.stringify({ provider: modelCatalog.selected.provider, model: modelCatalog.selected.model })
+        : '';
+      var defaultModelLabel = modelCatalog && modelCatalog.defaultModel
+        ? modelCatalog.defaultModel.provider + ' / ' + modelCatalog.defaultModel.model
+        : tr('settings.modelDefaultMissing');
+      var modelOptions = [
+        h('option', { key: 'follow-default', value: '' }, tr('settings.modelFollowDefault', { model: defaultModelLabel }))
+      ];
+      if (modelCatalog && Array.isArray(modelCatalog.providers)) {
+        modelCatalog.providers.forEach(function (provider) {
+          modelOptions.push(h('optgroup', { key: provider.id, label: provider.name || provider.id },
+            (provider.models || []).map(function (model) {
+              return h('option', {
+                key: provider.id + '|' + model.id,
+                value: JSON.stringify({ provider: provider.id, model: model.id })
+              }, model.name || model.id);
+            })));
+        });
+      }
+      var modelHelp = modelLoading
+        ? tr('settings.modelLoading')
+        : (modelSaving ? tr('settings.modelSaving') : (modelSaved ? tr('settings.modelSaved') : tr('settings.modelHint')));
+      var modelSection = h('section', { className: 'mb-account-section mb-model-section' },
+        h('div', { className: 'mb-account-section-head' },
+          h('div', { className: 'mb-account-section-title' }, tr('settings.modelTitle'))),
+        modelError ? h('div', { className: 'mb-alert', role: 'alert' }, modelError) : null,
+        h('div', { className: 'mb-field' },
+          h('label', { htmlFor: 'mb-summary-model', className: 'mb-label' }, tr('settings.modelLabel')),
+          h('select', {
+            id: 'mb-summary-model',
+            className: 'mb-input mb-select',
+            value: selectedModelValue,
+            disabled: modelLoading || modelSaving,
+            onChange: handleModelChange
+          }, modelOptions),
+          h('div', { className: 'mb-hint' }, modelHelp)));
+
       return h('div', { className: 'mb-settings-scroll' },
         h('div', { className: 'mb-settings' },
           !hasAccounts ? h('div', { className: 'mb-intro' },
@@ -1705,6 +1839,7 @@ window.__ModuleLoader__.load({
             h('p', { className: 'mb-muted' }, tr('settings.introDesc'))) : null,
           props.inboxError ? h('div', { className: 'mb-alert', role: 'alert' }, props.inboxError) : null,
           actionError ? h('div', { className: 'mb-alert', role: 'alert' }, actionError) : null,
+          modelSection,
           accountList,
           hasAccounts && editingId === null ? h('div', { className: 'mb-actions-row' },
             h('button', { type: 'button', className: 'mb-btn mb-btn-primary', onClick: function () { setEditingId('__new__'); setRemoveId(null); setActionError(''); } }, tr('settings.addAccount'))) : null,
@@ -2321,6 +2456,11 @@ window.__ModuleLoader__.load({
         return store.refresh(true).then(function () { handleSaved(); });
       }
 
+      function handleSummaryModelChanged() {
+        detailCacheRef.current.clear();
+        if (selected) loadDetail(selected, true);
+      }
+
       function handleStartDemo() {
         detailSeqRef.current += 1;
         if (detailAbortRef.current) detailAbortRef.current.abort();
@@ -2400,6 +2540,7 @@ window.__ModuleLoader__.load({
           onSaved: handleSaved,
           onSavingChange: setSettingsBusy,
           onOAuthCompleted: handleOAuthCompleted,
+          onSummaryModelChanged: handleSummaryModelChanged,
           onBack: backToInbox,
           onExitDemo: handleExitDemo,
           onPreviewDemo: handleStartDemo
@@ -2578,6 +2719,8 @@ window.__ModuleLoader__.load({
       '.mb-demo-note { display: flex; align-items: flex-start; gap: 7px; padding: 8px 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; color: var(--dsw-alias-label-secondary); font-size: 11.5px; line-height: 1.45; }',
       '.mb-summary-card { padding: 15px 17px 14px; border: 1px solid var(--dsw-alias-border-l1); border-left: 3px solid var(--dsw-alias-brand-primary); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); }',
       '.mb-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }',
+      '.mb-summary-meta { display: inline-flex; align-items: center; justify-content: flex-end; gap: 7px; min-width: 0; }',
+      '.mb-summary-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 190px; color: var(--dsw-alias-label-secondary); font-size: 10.5px; }',
       '.mb-summary-title { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 650; color: var(--dsw-alias-label-primary); }',
       '.mb-summary-title .mb-svg { color: var(--dsw-alias-brand-primary); }',
       '.mb-badge { flex: none; display: inline-flex; align-items: center; padding: 3px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 999px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); font-size: 11px; font-weight: 600; line-height: 1.3; white-space: nowrap; }',
