@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "TODO board",
+    "description": "Adds a TODO board entry and open-task count badge to the left sidebar. Its main panel shows both parts on the same page, top to bottom: a three-column kanban board (To do, In progress, Done) with compact swimlanes where you can create, edit, or delete task cards directly, drag cards between columns, or use the status menu; and, below it, a Gantt timeline, with no view or tab switching required. Tasks can carry optional start and end dates (native date pickers, overdue tasks highlighted). The Gantt timeline places bars by start date and span, with month and day headers, a today line, and a separate unscheduled list; click any item to edit dates. Paste a work plan to have the current DSH default model decompose it into editable TODO drafts, then confirm to add them as cards. In conversation, agents can use the todo_board tool to read the same board and create or update cards in batches with optional startDate/endDate. Tasks are stored locally in ~/.dsh/todo-board.json; AI decomposition sends the plan text to the current DSH default model."
+  }
+}

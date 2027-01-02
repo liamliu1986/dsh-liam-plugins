@@ -1,0 +1,45 @@
+{
+  "name": "@local/todo-board",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "description": "A persistent TODO kanban board in the left sidebar with manual task cards, optional start/end dates, an inline Gantt timeline on the same page, AI plan decomposition, and conversation tool support.",
+  "scripts": {
+    "test": "node --check client.js && node --check index.js && node --check lib/board.js && node --check lib/planner.js && node test/board.test.mjs && node test/planner.test.mjs && node test/host.test.mjs && node test/client.test.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/liamliu1986/dsh-liam-plugins.git",
+    "directory": "dsh-todo-board"
+  },
+  "homepage": "https://github.com/liamliu1986/dsh-liam-plugins/tree/main/dsh-todo-board",
+  "bugs": "https://github.com/liamliu1986/dsh-liam-plugins/issues",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "^0.4.0-rc.2",
+    "node": ">=18"
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}
